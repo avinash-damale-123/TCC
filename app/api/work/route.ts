@@ -129,3 +129,43 @@ export async function PATCH(req:NextRequest){try{
 }
  bad("Unknown action");
  }catch(e){return err(e)}}
+
+
+/** Explicit delete is restricted to unlinked records to preserve task, audit and UAT history.
+ * Unlinked objects may be removed; linked ones return a clear conflict with their dependent count.
+ */
+export async function DELETE(req:NextRequest){try{
+ const u=await actor();
+ const origin=req.headers.get("origin");
+ if(origin&&origin!==new URL(req.url).origin)return NextResponse.json({error:"Invalid request origin"},{status:403});
+ const b=await req.json().catch(()=>bad("Invalid JSON"));
+ if(!["team","project","tool"].includes(String(b.action))||!isUuid(b.id))bad("Invalid record");
+ if(!required(b.confirmName,2,160))bad("Type the record name to confirm deletion");
+ const action=String(b.action);
+ if(action==="team"&&!management(u))deny("Manager permission required to delete a team");
+ if(action!=="team"&&!lead(u))deny("Team lead permission required to delete this record");
+ const table=action==="team"?"teams":action==="project"?"projects":"tools";
+ const found=await query<{id:string,name:string,created_by?:string,owner_id?:string}>("SELECT * FROM "+table+" WHERE id=$1",[b.id]);
+ if(!found.length)return NextResponse.json({error:"Record no longer exists"},{status:404});
+ const record=found[0];
+ if(action==="project"&&!management(u)&&record.created_by!==u.id&&record.owner_id!==u.id)deny("Only project owners or managers may delete this project");
+ if(record.name.trim()!==String(b.confirmName).trim())bad("Confirmation name does not match");
+ const deps=action==="team"?[
+  ["team_members","team_id"],["tasks","team_id"]
+ ]:action==="project"?[
+  ["project_members","project_id"],["project_tools","project_id"],["tasks","project_id"],["feedback","project_id"],["test_plans","project_id"]
+ ]:[
+  ["feedback","tool_id"],["project_tools","tool_id"],["release_versions","tool_id"]
+ ];
+ const linked:{source:string,count:number}[]=[];
+ for(const [source,column] of deps){
+  const count=await query<{total:string}>("SELECT count(*)::text AS total FROM "+source+" WHERE "+column+"=$1",[b.id]);
+  if(Number(count[0]?.total||0)>0)linked.push({source,count:Number(count[0].total)});
+ }
+ if(linked.length)return NextResponse.json({error:"Cannot delete this record because it is linked to existing records. Remove or resolve its dependencies first.",dependencies:linked},{status:409});
+ // Audit before removal, with a null entity ID to avoid referencing a deleted record.
+ await query("INSERT INTO audit_log(actor_id,entity_type,entity_id,action,details) VALUES($1,$2,NULL,'deleted',$3::jsonb)",[u.id,action,JSON.stringify({id:b.id,name:record.name})]);
+ const deleted=await query("DELETE FROM "+table+" WHERE id=$1 RETURNING id",[b.id]);
+ if(!deleted.length)return NextResponse.json({error:"Record no longer exists"},{status:404});
+ return NextResponse.json({ok:true});
+ }catch(e){if(e&&typeof e==="object"&&"code" in e&&e.code==="23503")return NextResponse.json({error:"This record is linked to other data and cannot be deleted."},{status:409});return err(e)}}
