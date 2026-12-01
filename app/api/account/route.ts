@@ -6,7 +6,7 @@ import {query} from "@/lib/db";
 import {mailConfigured} from "@/lib/mailer";
 import {z} from "zod";
 export const runtime="nodejs";
-export async function GET(){return NextResponse.json({smtpConfigured:mailConfigured(),authMode:"credentials"},{headers:{"Cache-Control":"no-store"}})}
+export async function GET(){return NextResponse.json({smtpConfigured:mailConfigured(),googleConfigured:Boolean(process.env.GOOGLE_CLIENT_ID&&process.env.GOOGLE_CLIENT_SECRET),authMode:"credentials-with-optional-google"},{headers:{"Cache-Control":"no-store"}})}
 const generic={message:"If this address is eligible, an email will be sent."};
 export async function POST(req:NextRequest){
  try{
