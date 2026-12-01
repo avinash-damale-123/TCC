@@ -105,3 +105,94 @@ input[type="checkbox"],input[type="radio"]{accent-color:#145b3b}.view-switch .se
 .tcc-group-toggle .tcc-chevron-closed{transform:rotate(-90deg)}
 .sidebar.collapsed .tcc-nav-group{border-bottom:1px solid #edf1ee;padding-bottom:8px;margin-bottom:7px}
 .tcc-grouped-nav .nav-item{height:34px;min-height:34px;padding:8px 11px}
+
+
+/* TCC dialog geometry hotfix: same centered Create / View / Edit pattern as SAI CRM.
+   Earlier .overlay aligned its children to flex-end, leaving task details in a corner. */
+.overlay,
+.overlay.tcc-record-overlay{
+ position:fixed!important;
+ inset:0!important;
+ width:100vw!important;
+ height:100dvh!important;
+ margin:0!important;
+ display:flex!important;
+ align-items:center!important;
+ justify-content:center!important;
+ padding:clamp(8px,2.5vh,24px)!important;
+ overflow:hidden!important;
+ background:rgba(10,31,21,.58)!important;
+ z-index:1000!important;
+ isolation:isolate;
+}
+.overlay>.modal,
+.overlay>.drawer,
+.overlay>.tcc-record-dialog{
+ flex:0 1 auto!important;
+ position:relative!important;
+ inset:auto!important;
+ margin:0 auto!important;
+ width:min(780px,100%)!important;
+ max-width:calc(100vw - 16px)!important;
+ height:auto!important;
+ min-height:0!important;
+ max-height:calc(100dvh - 32px)!important;
+ overflow:hidden!important;
+ background:#fff!important;
+ color:#263d30;
+ border:1px solid #d7e5db;
+ border-radius:12px!important;
+ box-shadow:0 25px 85px rgba(9,37,25,.3)!important;
+ display:flex!important;
+ flex-direction:column!important;
+}
+.overlay>.modal{width:min(720px,100%)!important}
+.overlay>.drawer{width:min(820px,100%)!important}
+.overlay>.tcc-record-dialog{width:min(780px,100%)!important}
+.overlay :is(.modal-heading,.drawer-head,.tcc-record-dialog-head){
+ flex:0 0 auto;
+ border-bottom:1px solid #286047!important;
+ background:#174e36!important;
+ color:#fff!important;
+}
+.overlay :is(.modal-heading,.drawer-head){
+ padding:16px 22px!important;
+ align-items:center;
+}
+.overlay :is(.modal-heading,.drawer-head,.tcc-record-dialog-head) :is(h2,.eyebrow){color:inherit}
+.overlay :is(.modal-heading,.drawer-head) .eyebrow{color:#bde4cd!important}
+.overlay :is(.modal-heading,.drawer-head) .icon-btn{color:#fff!important}
+.overlay :is(.modal-form,.drawer-body,.tcc-record-dialog-body){
+ flex:1 1 auto!important;
+ min-height:0!important;
+ overflow-x:hidden!important;
+ overflow-y:auto!important;
+ overscroll-behavior:contain;
+ scrollbar-width:thin;
+}
+.overlay .modal-form{padding:18px 22px!important}
+.overlay .drawer-body{padding:18px 22px!important}
+.overlay .tcc-record-dialog-body{padding:18px 22px!important}
+.overlay .form-actions,
+.overlay .tcc-record-dialog-actions{
+ position:sticky!important;
+ bottom:-18px;
+ z-index:2;
+ background:#fff!important;
+ box-shadow:0 -1px 0 #e2ebe5;
+ padding:14px 2px!important;
+ margin-top:10px;
+}
+.overlay .form-grid{min-width:0}
+.overlay :is(.modal-form,.drawer-body,.tcc-record-dialog-body) :is(input,select,textarea){max-width:100%}
+@media(max-width:640px){
+ .overlay,.overlay.tcc-record-overlay{padding:8px!important}
+ .overlay>.modal,.overlay>.drawer,.overlay>.tcc-record-dialog{
+  width:100%!important;max-width:100%!important;max-height:calc(100dvh - 16px)!important;
+  border-radius:9px!important
+ }
+ .overlay :is(.modal-heading,.drawer-head,.tcc-record-dialog-head){padding:13px 15px!important}
+ .overlay :is(.modal-form,.drawer-body,.tcc-record-dialog-body){padding:14px 15px!important}
+ .overlay :is(.modal-form,.tcc-record-dialog-body) :is(input,select,textarea){font-size:16px!important}
+ .overlay .form-grid{grid-template-columns:minmax(0,1fr)!important}
+}
