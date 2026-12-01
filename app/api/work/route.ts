@@ -2,6 +2,7 @@ import {NextRequest,NextResponse} from "next/server";
 import {query} from "@/lib/db";
 import {actor,err,bad,deny,lead,management,isUuid} from "@/lib/security";
 import {canAssign,taskOrDeny} from "@/lib/access";
+import {inviteAccount} from "@/lib/account";
 const statuses=["created","assigned","in_process","for_review","completed","on_hold","blocked","dead"];
 const valid=(x:unknown,options:string[])=>typeof x==="string"&&options.includes(x);
 const required=(v:unknown,n=2,max=10000)=>typeof v==="string"&&v.trim().length>=n&&v.length<=max;
@@ -64,7 +65,13 @@ export async function POST(req:NextRequest){try{
  const rows=await query("INSERT INTO project_members(project_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *",[b.project_id,b.user_id]);
  await audit(u.id,"project",b.project_id,"member_added");return NextResponse.json({item:rows[0]||{ok:true}},{status:201});
  }
- if(action==="user"){if(!management(u))deny();if(!required(b.name,2,160)||!required(b.email,6,254))bad("Name and email required");const email=String(b.email).toLowerCase();const domain=process.env.ALLOWED_DOMAIN;if(domain&&!email.endsWith("@"+domain.toLowerCase()))bad("Email domain not permitted");if(!valid(b.role,["admin","manager","team_lead","member","viewer"]))bad("Invalid role");const rows=await query("INSERT INTO users(name,email,role,active) VALUES($1,$2,$3,true) ON CONFLICT(email) DO NOTHING RETURNING id,name,email,role",[b.name.trim(),email,b.role]);if(!rows[0])bad("User already exists");await audit(u.id,"user",rows[0].id,"created");return NextResponse.json({item:rows[0]},{status:201})}
+ if(action==="user"){
+ if(!["super_admin","admin"].includes(u.role))deny("Only administrators can invite employees");
+ if(!required(b.name,2,160)||!required(b.email,6,254))bad("Name and email required");
+ if(!valid(b.role,["admin","manager","team_lead","member","viewer"]))bad("Invalid role");
+ await inviteAccount(u.id,String(b.email),String(b.name).trim(),String(b.role));
+ return NextResponse.json({ok:true,message:"Invitation email sent"},{status:201})
+}
  bad("Unknown action");
  }catch(e){return err(e)}}
 export async function PATCH(req:NextRequest){try{
