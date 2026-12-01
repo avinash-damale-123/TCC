@@ -40,7 +40,7 @@ export default function Console({user}:{user:Person}){
  useEffect(()=>{try{window.localStorage.setItem("tcc:nav-groups",JSON.stringify(groupOpen))}catch{}},[groupOpen]);
  useEffect(()=>{try{window.localStorage.setItem("tcc:sidebar:expanded",String(menu))}catch{}},[menu]);
  useEffect(()=>{try{window.sessionStorage.setItem("tcc:last-workspace",view)}catch{}},[view]);
- const taskSubset=useMemo(()=>tasks.filter(t=>(view!=="my"||(t.owner_id===user.id||t.assignee_id===user.id||t.creator_id===user.id))&&((t.title+" "+(t.project_name||"")+" "+(t.task_no||"")).toLowerCase().includes(search.toLowerCase()))&&(statusFilter==="all"||t.status===statusFilter)),[tasks,view,search,statusFilter,user.id]);
+ const taskSubset=useMemo(()=>tasks.filter(t=>(view!=="my"||(t.owner_id===user.id||t.assignee_id===user.id||t.creator_id===user.id))&&(taskView==="list"||((t.title+" "+(t.project_name||"")+" "+(t.task_no||"")).toLowerCase().includes(search.toLowerCase())&&(statusFilter==="all"||t.status===statusFilter)))),[tasks,view,taskView,search,statusFilter,user.id]);
  const active=tasks.filter(t=>!["completed","dead"].includes(t.status));
  const overdue=active.filter(t=>t.due_at&&new Date(t.due_at).getTime()<Date.now());
  const open=(kind:typeof modal)=>{setForm(kind==="task"?{type:"individual",priority:"medium",approval_mode:"self",visibility:"assigned"}:kind==="feedback"?{type:"bug",priority:"medium"}:kind==="user"?{role:"member"}:{});setModal(kind)};
