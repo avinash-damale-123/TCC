@@ -10,7 +10,8 @@ export async function GET(req:NextRequest){try{
  const u=await actor(),s=new URL(req.url).searchParams,kind=s.get("kind")||"dashboard";
  if(kind==="me")return NextResponse.json({user:u});
  if(kind==="users")return NextResponse.json({items:await query("SELECT id,name,email,role,active,department FROM users WHERE active=true ORDER BY name LIMIT 500")});
- if(kind==="teams")return NextResponse.json({items:await query("SELECT * FROM teams ORDER BY name LIMIT 200")});
+ if(kind==="teams")return NextResponse.json({items:await query("SELECT t.*, (SELECT count(*)::int FROM team_members m WHERE m.team_id=t.id AND m.active) AS member_count FROM teams t ORDER BY name LIMIT 200")});
+ if(kind==="memberships")return NextResponse.json({items:await query("SELECT m.team_id,m.user_id,m.membership_role,t.name AS team_name,u.name AS user_name FROM team_members m JOIN teams t ON t.id=m.team_id JOIN users u ON u.id=m.user_id WHERE m.active=true ORDER BY t.name,u.name LIMIT 1000")});
  if(kind==="projects")return NextResponse.json({items:await query("SELECT * FROM projects WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 200")});
  if(kind==="tools")return NextResponse.json({items:await query("SELECT * FROM tools ORDER BY name LIMIT 200")});
  if(kind==="tasks"||kind==="dashboard"){
@@ -46,6 +47,19 @@ export async function POST(req:NextRequest){try{
  if(action==="resolveDelegation"){if(!isUuid(b.id)||!valid(b.decision,["approved","rejected"]))bad();const rows=await query("SELECT d.*,t.owner_id,t.team_id FROM delegation_requests d JOIN tasks t ON t.id=d.task_id WHERE d.id=$1",[b.id]);const d=rows[0];if(!d||d.status!=="pending")bad("Request unavailable");if(!lead(u)&&d.owner_id!==u.id)deny();if(b.decision==="approved"&&!(await canAssign(u,d.proposed_assignee_id,d.team_id)))deny("Receiving-team authorization needed");await query("UPDATE delegation_requests SET status=$1,reviewer_id=$2,review_note=$3,resolved_at=now() WHERE id=$4",[b.decision,u.id,String(b.note||""),b.id]);if(b.decision==="approved")await query("UPDATE tasks SET assignee_id=$1,status='assigned',updated_at=now() WHERE id=$2",[d.proposed_assignee_id,d.task_id]);await audit(u.id,"delegation",d.id,b.decision);return NextResponse.json({ok:true})}
  if(action==="project"||action==="tool"||action==="team"){if(!lead(u))deny();if(!required(b.name,2,160))bad("Name required");let sql=action==="project"?"INSERT INTO projects(name,description,owner_id,created_by) VALUES($1,$2,$3,$3) RETURNING *":action==="tool"?"INSERT INTO tools(name,description) VALUES($1,$2) RETURNING *":"INSERT INTO teams(name,lead_id) VALUES($1,$3) RETURNING *";if(action==="team"&&!management(u))deny();const params=action==="team"?[b.name.trim(),null,isUuid(b.lead_id)?b.lead_id:null]:action==="tool"?[b.name.trim(),String(b.description||"")]:[b.name.trim(),String(b.description||""),u.id];const rows=await query(sql,params);await audit(u.id,action,rows[0].id,"created");return NextResponse.json({item:rows[0]},{status:201})}
  if(action==="feedback"){if(!valid(b.type,["bug","enhancement","change","usability"])||!required(b.title,3,240)||!required(b.description,8,20000))bad("Provide type, title and description");const rows=await query("INSERT INTO feedback(reporter_id,tool_id,project_id,title,type,module,priority,description,expected,actual,steps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *",[u.id,isUuid(b.tool_id)?b.tool_id:null,isUuid(b.project_id)?b.project_id:null,b.title.trim(),b.type,String(b.module||""),valid(b.priority,["low","medium","high","critical"])?b.priority:"medium",b.description.trim(),String(b.expected||""),String(b.actual||""),String(b.steps||"")]);await audit(u.id,"feedback",rows[0].id,"submitted");return NextResponse.json({item:rows[0]},{status:201})}
+ if(action==="teamMember"){
+ if(!isUuid(b.team_id)||!isUuid(b.user_id))bad("Select a team and employee");
+ if(!management(u)){const owned=await query("SELECT 1 FROM teams WHERE id=$1 AND lead_id=$2",[b.team_id,u.id]);if(!owned.length)deny("Only authorized team lead can update members")}
+ const rows=await query("INSERT INTO team_members(team_id,user_id,membership_role,active) VALUES($1,$2,$3,true) ON CONFLICT(team_id,user_id) DO UPDATE SET active=true,membership_role=EXCLUDED.membership_role RETURNING *",[b.team_id,b.user_id,b.membership_role==="lead"?"lead":"member"]);
+ await audit(u.id,"team",b.team_id,"member_added");return NextResponse.json({item:rows[0]},{status:201});
+ }
+ if(action==="projectMember"){
+ if(!isUuid(b.project_id)||!isUuid(b.user_id))bad("Select project and user");
+ const project=await query("SELECT owner_id FROM projects WHERE id=$1",[b.project_id]);
+ if(!project.length)bad("Project not found");if(!management(u)&&project[0].owner_id!==u.id)deny();
+ const rows=await query("INSERT INTO project_members(project_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *",[b.project_id,b.user_id]);
+ await audit(u.id,"project",b.project_id,"member_added");return NextResponse.json({item:rows[0]||{ok:true}},{status:201});
+ }
  if(action==="user"){if(!management(u))deny();if(!required(b.name,2,160)||!required(b.email,6,254))bad("Name and email required");const email=String(b.email).toLowerCase();const domain=process.env.ALLOWED_DOMAIN;if(domain&&!email.endsWith("@"+domain.toLowerCase()))bad("Email domain not permitted");if(!valid(b.role,["admin","manager","team_lead","member","viewer"]))bad("Invalid role");const rows=await query("INSERT INTO users(name,email,role,active) VALUES($1,$2,$3,true) ON CONFLICT(email) DO NOTHING RETURNING id,name,email,role",[b.name.trim(),email,b.role]);if(!rows[0])bad("User already exists");await audit(u.id,"user",rows[0].id,"created");return NextResponse.json({item:rows[0]},{status:201})}
  bad("Unknown action");
  }catch(e){return err(e)}}
