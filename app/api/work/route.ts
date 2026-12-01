@@ -139,8 +139,19 @@ export async function DELETE(req:NextRequest){try{
  const origin=req.headers.get("origin");
  if(origin&&origin!==new URL(req.url).origin)return NextResponse.json({error:"Invalid request origin"},{status:403});
  const b=await req.json().catch(()=>bad("Invalid JSON"));
- if(!["team","project","tool"].includes(String(b.action))||!isUuid(b.id))bad("Invalid record");
+ if(!["task","team","project","tool"].includes(String(b.action))||!isUuid(b.id))bad("Invalid record");
  if(!required(b.confirmName,2,160))bad("Type the record name to confirm deletion");
+ if(b.action==="task"){
+  const task=await taskOrDeny(u,b.id);
+  if(!management(u)&&task.creator_id!==u.id&&task.owner_id!==u.id)deny("Only the creator, owner or manager can delete a task");
+  if(String(b.confirmName).trim()!==task.title.trim())bad("Confirmation title does not match");
+  const children=await query<{total:string}>("SELECT count(*)::text AS total FROM tasks WHERE parent_id=$1 AND deleted_at IS NULL",[b.id]);
+  if(Number(children[0]?.total||0)>0)return NextResponse.json({error:"Delete or resolve subtasks before deleting the parent task."},{status:409});
+  const changed=await query("UPDATE tasks SET deleted_at=now(),updated_at=now() WHERE id=$1 AND deleted_at IS NULL RETURNING id",[b.id]);
+  if(!changed.length)return NextResponse.json({error:"Task no longer exists"},{status:404});
+  await audit(u.id,"task",b.id,"deleted");
+  return NextResponse.json({ok:true,softDeleted:true});
+ }
  const action=String(b.action);
  if(action==="team"&&!management(u))deny("Manager permission required to delete a team");
  if(action!=="team"&&!lead(u))deny("Team lead permission required to delete this record");
