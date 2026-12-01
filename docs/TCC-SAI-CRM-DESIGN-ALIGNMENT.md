@@ -29,7 +29,7 @@
 ### TCC-NAV-01 Navigation
 - Keep existing module names: Overview; My Tasks; Team Tasks; Projects; Tool Directory; Product Feedback; UAT Testing; Delegation Requests; People & Access.
 - Top bar: Home > Module breadcrumb with Home navigation; refresh button; New Task; current-user avatar.
-- Sidebar: compact sections and persistent expanded/collapsed preference; tooltip titles on collapsed navigation; explicit active state.
+- Sidebar: three independently collapsible groups (Work Management; Projects & Tools; People & Access), persistent expanded/collapsed preference and group-state memory; tooltip titles on collapsed navigation; explicit active state.
 - Remember current module per browser session, without persisting sensitive record data.
 
 ## 3. Table specification
@@ -51,7 +51,7 @@
 | My Tasks / Team Tasks (List) | Task ID, Title, Status, Priority, Assignee, Project, Due Date, Progress, Type, Visibility, Last Modified | Status, Priority, Assignee, Project, Type, Visibility | Existing task drawer with status and checklist actions |
 | Projects | Name, Description, Status, URL, Created At | Status | Read/Edit record dialog |
 | Tool Directory | Name, Description, Status, URL, Created At | Status | Read/Edit record dialog |
-| People & Access: People | Employee, Work email, Role, User ID | Role | Read-only table; user management remains controlled by existing API |
+| People & Access: People | Employee, Work email, Role, User ID | Role | Read-only employee details dialog; user management remains controlled by existing API |
 | People & Access: Teams | Team Name, Team Lead, Active Members, Created At | Team Lead | Read/Edit record dialog; existing Add member actions remain below |
 
 Board and Calendar task views remain intact and are not forced into the shared list/table widget.
