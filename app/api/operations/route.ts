@@ -22,7 +22,7 @@ export async function GET(req:NextRequest){
  }
  if(kind==="pendingDeadlines"){
  if(!lead(u))deny();
- const rows=await query("SELECT d.*,t.title AS task_title,t.owner_id,t.team_id,t.visibility,req.name AS requester_name FROM deadline_requests d JOIN tasks t ON t.id=d.task_id JOIN users req ON req.id=d.requester_id WHERE d.status='pending' AND t.deleted_at IS NULL AND t.visibility<>'personal' ORDER BY d.created_at ASC LIMIT 100");
+ const rows=await query<{owner_id:string;team_id:string|null;visibility:string} & import('pg').QueryResultRow>("SELECT d.*,t.title AS task_title,t.owner_id,t.team_id,t.visibility,req.name AS requester_name FROM deadline_requests d JOIN tasks t ON t.id=d.task_id JOIN users req ON req.id=d.requester_id WHERE d.status='pending' AND t.deleted_at IS NULL AND t.visibility<>'personal' ORDER BY d.created_at ASC LIMIT 100");
  const visible=[];for(const r of rows){if(await canReview(u,r))visible.push(r)}
  return NextResponse.json({items:visible});
  }
