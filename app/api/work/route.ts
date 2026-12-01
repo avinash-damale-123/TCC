@@ -11,7 +11,7 @@ export async function GET(req:NextRequest){try{
  const u=await actor(),s=new URL(req.url).searchParams,kind=s.get("kind")||"dashboard";
  if(kind==="me")return NextResponse.json({user:u});
  if(kind==="users")return NextResponse.json({items:await query("SELECT id,name,email,role,active,department FROM users WHERE active=true ORDER BY name LIMIT 500")});
- if(kind==="teams")return NextResponse.json({items:await query("SELECT t.*, (SELECT count(*)::int FROM team_members m WHERE m.team_id=t.id AND m.active) AS member_count FROM teams t ORDER BY name LIMIT 200")});
+ if(kind==="teams")return NextResponse.json({items:await query("SELECT t.*,u.name AS lead_name,(SELECT count(*)::int FROM team_members m WHERE m.team_id=t.id AND m.active) AS member_count FROM teams t LEFT JOIN users u ON u.id=t.lead_id ORDER BY t.name LIMIT 200")});
  if(kind==="memberships")return NextResponse.json({items:await query("SELECT m.team_id,m.user_id,m.membership_role,t.name AS team_name,u.name AS user_name FROM team_members m JOIN teams t ON t.id=m.team_id JOIN users u ON u.id=m.user_id WHERE m.active=true ORDER BY t.name,u.name LIMIT 1000")});
  if(kind==="projects")return NextResponse.json({items:await query("SELECT * FROM projects WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 200")});
  if(kind==="tools")return NextResponse.json({items:await query("SELECT * FROM tools ORDER BY name LIMIT 200")});
@@ -91,6 +91,31 @@ export async function PATCH(req:NextRequest){try{
  if(b.progress!==undefined){const n=Number(b.progress);if(!Number.isInteger(n)||n<0||n>100)bad("Progress must be 0–100");add("progress",n)}
  if(b.due_at!==undefined){if(!lead(u))deny("Deadline extension requires manager");add("due_at",b.due_at||null)}
  if(!updates.length)bad("Nothing to update");params.push(t.id);const rows=await query("UPDATE tasks SET "+updates.join(",")+",updated_at=now() WHERE id=$"+params.length+" RETURNING *",params);await audit(u.id,"task",t.id,"updated");return NextResponse.json({item:rows[0]})}
+ if(["team","project","tool"].includes(String(b.action))){
+  if(!isUuid(b.id)||!required(b.name,2,160))bad("Valid record ID and name required");
+  const name=String(b.name).trim();
+  if(b.action==="team"){
+   if(!management(u))deny("Manager permission required to edit team");
+   const leadId=b.lead_id?String(b.lead_id):null;
+   if(leadId&&!isUuid(leadId))bad("Invalid team lead");
+   if(leadId){const eligible=await query("SELECT id FROM users WHERE id=$1 AND active=true",[leadId]);if(!eligible.length)bad("Team lead must be active")}
+   const updated=await query("UPDATE teams SET name=$1,lead_id=$2 WHERE id=$3 RETURNING *",[name,leadId,b.id]);
+   if(!updated.length)bad("Team not found");
+   await audit(u.id,"team",b.id,"updated");return NextResponse.json({item:updated[0]});
+  }
+  if(b.action==="project"){
+   if(!lead(u))deny("Team lead permission required");
+   const result=await query("UPDATE projects SET name=$1,description=$2 WHERE id=$3 AND archived_at IS NULL AND ($4::boolean OR created_by=$5 OR owner_id=$5) RETURNING *",[name,String(b.description||"").trim().slice(0,4000),b.id,management(u),u.id]);
+   if(!result.length)deny("Project not found or not authorized");
+   await audit(u.id,"project",b.id,"updated");return NextResponse.json({item:result[0]});
+  }
+  if(!lead(u))deny("Team lead permission required");
+  const url=String(b.url||"").trim();
+  if(url&&(!/^https:\/\//i.test(url)||url.length>500))bad("Tool link must be an HTTPS URL");
+  const result=await query("UPDATE tools SET name=$1,description=$2,url=$3 WHERE id=$4 RETURNING *",[name,String(b.description||"").trim().slice(0,4000),url||null,b.id]);
+  if(!result.length)bad("Tool not found");
+  await audit(u.id,"tool",b.id,"updated");return NextResponse.json({item:result[0]});
+ }
  if(b.action==="checklist"){if(!isUuid(b.id))bad("Invalid checklist");const items=await query("SELECT c.id,c.task_id,t.owner_id,t.assignee_id,t.visibility FROM task_checklist c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.deleted_at IS NULL",[b.id]);const item=items[0];if(!item)bad("Checklist item not found");await taskOrDeny(u,item.task_id);if(item.assignee_id!==u.id&&item.owner_id!==u.id&&!management(u))deny();const rows=await query("UPDATE task_checklist SET done=$1,completed_by=CASE WHEN $1 THEN $2::uuid ELSE NULL END WHERE id=$3 RETURNING *",[!!b.done,u.id,b.id]);await audit(u.id,"task",item.task_id,"checklist_updated");return NextResponse.json({item:rows[0]})}
  if(b.action==="feedback"){
  if(!lead(u)||!isUuid(b.id)||!valid(b.status,["submitted","triage","validated","handed_over","fix_delivered","retesting","closed","reopened","rejected"]))deny();
