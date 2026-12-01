@@ -140,7 +140,7 @@ export async function DELETE(req:NextRequest){try{
  if(origin&&origin!==new URL(req.url).origin)return NextResponse.json({error:"Invalid request origin"},{status:403});
  const b=await req.json().catch(()=>bad("Invalid JSON"));
  if(!["task","team","project","tool"].includes(String(b.action))||!isUuid(b.id))bad("Invalid record");
- if(!required(b.confirmName,2,160))bad("Type the record name to confirm deletion");
+ if(!required(b.confirmName,2,240))bad("Type the record name to confirm deletion");
  if(b.action==="task"){
   const task=await taskOrDeny(u,b.id);
   if(!management(u)&&task.creator_id!==u.id&&task.owner_id!==u.id)deny("Only the creator, owner or manager can delete a task");
