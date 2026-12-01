@@ -1,5 +1,5 @@
 import {NextRequest,NextResponse} from "next/server";
-import {query} from "@/lib/db";
+import {query,transaction} from "@/lib/db";
 import {actor,err,bad,deny,lead,management,isUuid} from "@/lib/security";
 import {canAssign,taskOrDeny} from "@/lib/access";
 import {inviteAccount} from "@/lib/account";
@@ -174,9 +174,12 @@ export async function DELETE(req:NextRequest){try{
   if(Number(count[0]?.total||0)>0)linked.push({source,count:Number(count[0].total)});
  }
  if(linked.length)return NextResponse.json({error:"Cannot delete this record because it is linked to existing records. Remove or resolve its dependencies first.",dependencies:linked},{status:409});
- // Audit before removal, with a null entity ID to avoid referencing a deleted record.
- await query("INSERT INTO audit_log(actor_id,entity_type,entity_id,action,details) VALUES($1,$2,NULL,'deleted',$3::jsonb)",[u.id,action,JSON.stringify({id:b.id,name:record.name})]);
- const deleted=await query("DELETE FROM "+table+" WHERE id=$1 RETURNING id",[b.id]);
- if(!deleted.length)return NextResponse.json({error:"Record no longer exists"},{status:404});
+ const deleted=await transaction(async client=>{
+  const removed=await client.query("DELETE FROM "+table+" WHERE id=$1 RETURNING id",[b.id]);
+  if(!removed.rows.length)return false;
+  await client.query("INSERT INTO audit_log(actor_id,entity_type,entity_id,action,details) VALUES($1,$2,NULL,'deleted',$3::jsonb)",[u.id,action,JSON.stringify({id:b.id,name:record.name})]);
+  return true;
+ });
+ if(!deleted)return NextResponse.json({error:"Record no longer exists"},{status:404});
  return NextResponse.json({ok:true});
  }catch(e){if(e&&typeof e==="object"&&"code" in e&&e.code==="23503")return NextResponse.json({error:"This record is linked to other data and cannot be deleted."},{status:409});return err(e)}}
