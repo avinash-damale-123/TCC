@@ -6,7 +6,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db": "node scripts/migrate.mjs",
+    "check": "npm run typecheck && npm run build",
+    "test": "node --test tests/*.mjs"
   },
   "dependencies": {
     "next": "^15.3.0",
