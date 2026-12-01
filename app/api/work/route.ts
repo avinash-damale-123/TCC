@@ -1,0 +1,82 @@
+import {NextRequest,NextResponse} from "next/server";
+import {query} from "@/lib/db";
+import {actor,err,bad,deny,lead,management,isUuid} from "@/lib/security";
+import {canAssign,taskOrDeny} from "@/lib/access";
+const statuses=["created","assigned","in_process","for_review","completed","on_hold","blocked","dead"];
+const valid=(x:unknown,options:string[])=>typeof x==="string"&&options.includes(x);
+const required=(v:unknown,n=2,max=10000)=>typeof v==="string"&&v.trim().length>=n&&v.length<=max;
+async function audit(user:string,entity:string,id:string,action:string){await query("INSERT INTO audit_log(actor_id,entity_type,entity_id,action) VALUES($1,$2,$3,$4)",[user,entity,id,action])}
+export async function GET(req:NextRequest){try{
+ const u=await actor(),s=new URL(req.url).searchParams,kind=s.get("kind")||"dashboard";
+ if(kind==="me")return NextResponse.json({user:u});
+ if(kind==="users")return NextResponse.json({items:await query("SELECT id,name,email,role,active,department FROM users WHERE active=true ORDER BY name LIMIT 500")});
+ if(kind==="teams")return NextResponse.json({items:await query("SELECT t.*, (SELECT count(*)::int FROM team_members m WHERE m.team_id=t.id AND m.active) AS member_count FROM teams t ORDER BY name LIMIT 200")});
+ if(kind==="memberships")return NextResponse.json({items:await query("SELECT m.team_id,m.user_id,m.membership_role,t.name AS team_name,u.name AS user_name FROM team_members m JOIN teams t ON t.id=m.team_id JOIN users u ON u.id=m.user_id WHERE m.active=true ORDER BY t.name,u.name LIMIT 1000")});
+ if(kind==="projects")return NextResponse.json({items:await query("SELECT * FROM projects WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 200")});
+ if(kind==="tools")return NextResponse.json({items:await query("SELECT * FROM tools ORDER BY name LIMIT 200")});
+ if(kind==="tasks"||kind==="dashboard"){
+ const rows=await query("SELECT t.*,a.name AS assignee_name,o.name AS owner_name,p.name AS project_name FROM tasks t LEFT JOIN users a ON a.id=t.assignee_id JOIN users o ON o.id=t.owner_id LEFT JOIN projects p ON p.id=t.project_id WHERE t.deleted_at IS NULL AND ((t.visibility='personal' AND t.creator_id=$1) OR (t.visibility<>'personal' AND ($2::boolean OR t.creator_id=$1 OR t.owner_id=$1 OR t.assignee_id=$1 OR t.reviewer_id=$1 OR t.visibility='all' OR EXISTS(SELECT 1 FROM task_collaborators c WHERE c.task_id=t.id AND c.user_id=$1) OR (t.visibility='team' AND EXISTS(SELECT 1 FROM team_members m WHERE m.team_id=t.team_id AND m.user_id=$1 AND m.active)) OR (t.visibility='project' AND EXISTS(SELECT 1 FROM project_members m WHERE m.project_id=t.project_id AND m.user_id=$1))))) ORDER BY CASE WHEN t.status='completed' THEN 1 ELSE 0 END,t.due_at ASC NULLS LAST,t.created_at DESC LIMIT 250",[u.id,management(u)]);
+ const active=rows.filter(t=>!["completed","dead"].includes(t.status));const metrics={active:active.length,overdue:active.filter(t=>t.due_at&&new Date(t.due_at).getTime()<Date.now()).length,review:active.filter(t=>t.status==="for_review").length,blocked:active.filter(t=>t.status==="blocked").length,completed:rows.filter(t=>t.status==="completed").length};
+ return NextResponse.json(kind==="dashboard"?{items:rows,metrics}:{items:rows});
+ }
+ if(kind==="task"){const id=s.get("id");if(!isUuid(id))bad("Invalid task");const task=await taskOrDeny(u,id!);const comments=await query("SELECT c.*,v.name AS author_name FROM comments c JOIN users v ON v.id=c.author_id WHERE c.task_id=$1 ORDER BY c.created_at",[id]);const checklist=await query("SELECT * FROM task_checklist WHERE task_id=$1 ORDER BY position",[id]);return NextResponse.json({item:task,comments,checklist})}
+ if(kind==="feedback"){return NextResponse.json({items:await query("SELECT f.*,u.name AS reporter_name,t.name AS tool_name FROM feedback f JOIN users u ON u.id=f.reporter_id LEFT JOIN tools t ON t.id=f.tool_id WHERE f.reporter_id=$1 OR $2::boolean OR EXISTS(SELECT 1 FROM project_members m WHERE m.project_id=f.project_id AND m.user_id=$1) ORDER BY f.created_at DESC LIMIT 250",[u.id,management(u)])})}
+ if(kind==="delegations"){return NextResponse.json({items:await query("SELECT d.*,t.title AS task_title,v.name AS requester_name FROM delegation_requests d JOIN tasks t ON t.id=d.task_id JOIN users v ON v.id=d.requester_id WHERE d.requester_id=$1 OR t.owner_id=$1 OR $2::boolean ORDER BY d.created_at DESC LIMIT 100",[u.id,management(u)])})}
+ bad("Unknown resource");
+ }catch(e){return err(e)}}
+export async function POST(req:NextRequest){try{
+ const u=await actor(),b=await req.json().catch(()=>bad("Invalid request")),action=String(b.action||"");
+ if(action==="task"){
+ if(!required(b.title,3,240))bad("Task title requires 3–240 characters");
+ const personal=b.visibility==="personal"||b.type==="personal";const assignee=personal?u.id:(isUuid(b.assignee_id)?b.assignee_id:u.id);
+ const owner=personal?u.id:(isUuid(b.owner_id)?b.owner_id:u.id);
+ if(!personal&&!(await canAssign(u,assignee,isUuid(b.team_id)?b.team_id:null)))deny("Assignment requires an authorized team lead");
+ if(!management(u)&&owner!==u.id)deny("Only authorized managers can transfer accountability");
+ if(personal&&(b.team_id||b.project_id||b.reviewer_id))bad("Private tasks cannot be shared");
+ if(!valid(b.priority||"medium",["low","medium","high","critical"]))bad("Invalid priority");
+ const type=personal?"personal":valid(b.type,["individual","team","project","recurring","testing"]) ? b.type : "individual";
+ const visibility=personal?"personal":valid(b.visibility,["assigned","team","project","all"])?b.visibility:"assigned";
+ const approval=personal?"self":valid(b.approval_mode,["self","single","multi"])?b.approval_mode:"self";
+ if(approval!=="self"&&!isUuid(b.reviewer_id))bad("Select an authorized reviewer");
+ const rows=await query("INSERT INTO tasks(title,description,type,visibility,priority,creator_id,owner_id,assignee_id,reviewer_id,team_id,project_id,approval_mode,due_at,estimated_minutes,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *",[b.title.trim(),String(b.description||""),type,visibility,b.priority||"medium",u.id,owner,assignee,personal?null:(isUuid(b.reviewer_id)?b.reviewer_id:null),personal?null:(isUuid(b.team_id)?b.team_id:null),personal?null:(isUuid(b.project_id)?b.project_id:null),approval,b.due_at||null,Number.isInteger(b.estimated_minutes)?b.estimated_minutes:null,personal?"created":"assigned"]);
+ await audit(u.id,"task",rows[0].id,"created");return NextResponse.json({item:rows[0]},{status:201});
+ }
+ if(action==="comment"){if(!isUuid(b.task_id)||!required(b.body,1,10000))bad("Comment required");await taskOrDeny(u,b.task_id);const rows=await query("INSERT INTO comments(task_id,author_id,body) VALUES($1,$2,$3) RETURNING *",[b.task_id,u.id,b.body.trim()]);await audit(u.id,"task",b.task_id,"commented");return NextResponse.json({item:rows[0]},{status:201})}
+ if(action==="checklist"){if(!isUuid(b.task_id)||!required(b.label,2,500))bad("Checklist label required");const t=await taskOrDeny(u,b.task_id);if(t.assignee_id!==u.id&&t.owner_id!==u.id&&!management(u))deny();const rows=await query("INSERT INTO task_checklist(task_id,label) VALUES($1,$2) RETURNING *",[t.id,b.label.trim()]);return NextResponse.json({item:rows[0]},{status:201})}
+ if(action==="delegation"){if(!isUuid(b.task_id)||!isUuid(b.proposed_assignee_id)||!required(b.reason,3,1000))bad("Reason and colleague required");const t=await taskOrDeny(u,b.task_id);if(t.visibility==="personal")deny("Personal tasks cannot be delegated");if(t.assignee_id!==u.id&&!lead(u))deny();const rows=await query("INSERT INTO delegation_requests(task_id,requester_id,proposed_assignee_id,reason) VALUES($1,$2,$3,$4) RETURNING *",[t.id,u.id,b.proposed_assignee_id,b.reason.trim()]);await audit(u.id,"delegation",rows[0].id,"requested");return NextResponse.json({item:rows[0]},{status:201})}
+ if(action==="resolveDelegation"){if(!isUuid(b.id)||!valid(b.decision,["approved","rejected"]))bad();const rows=await query("SELECT d.*,t.owner_id,t.team_id FROM delegation_requests d JOIN tasks t ON t.id=d.task_id WHERE d.id=$1",[b.id]);const d=rows[0];if(!d||d.status!=="pending")bad("Request unavailable");if(!lead(u)&&d.owner_id!==u.id)deny();if(b.decision==="approved"&&!(await canAssign(u,d.proposed_assignee_id,d.team_id)))deny("Receiving-team authorization needed");await query("UPDATE delegation_requests SET status=$1,reviewer_id=$2,review_note=$3,resolved_at=now() WHERE id=$4",[b.decision,u.id,String(b.note||""),b.id]);if(b.decision==="approved")await query("UPDATE tasks SET assignee_id=$1,status='assigned',updated_at=now() WHERE id=$2",[d.proposed_assignee_id,d.task_id]);await audit(u.id,"delegation",d.id,b.decision);return NextResponse.json({ok:true})}
+ if(action==="project"||action==="tool"||action==="team"){if(!lead(u))deny();if(!required(b.name,2,160))bad("Name required");let sql=action==="project"?"INSERT INTO projects(name,description,owner_id,created_by) VALUES($1,$2,$3,$3) RETURNING *":action==="tool"?"INSERT INTO tools(name,description) VALUES($1,$2) RETURNING *":"INSERT INTO teams(name,lead_id) VALUES($1,$3) RETURNING *";if(action==="team"&&!management(u))deny();const params=action==="team"?[b.name.trim(),null,isUuid(b.lead_id)?b.lead_id:null]:action==="tool"?[b.name.trim(),String(b.description||"")]:[b.name.trim(),String(b.description||""),u.id];const rows=await query(sql,params);await audit(u.id,action,rows[0].id,"created");return NextResponse.json({item:rows[0]},{status:201})}
+ if(action==="feedback"){if(!valid(b.type,["bug","enhancement","change","usability"])||!required(b.title,3,240)||!required(b.description,8,20000))bad("Provide type, title and description");const rows=await query("INSERT INTO feedback(reporter_id,tool_id,project_id,title,type,module,priority,description,expected,actual,steps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *",[u.id,isUuid(b.tool_id)?b.tool_id:null,isUuid(b.project_id)?b.project_id:null,b.title.trim(),b.type,String(b.module||""),valid(b.priority,["low","medium","high","critical"])?b.priority:"medium",b.description.trim(),String(b.expected||""),String(b.actual||""),String(b.steps||"")]);await audit(u.id,"feedback",rows[0].id,"submitted");return NextResponse.json({item:rows[0]},{status:201})}
+ if(action==="teamMember"){
+ if(!isUuid(b.team_id)||!isUuid(b.user_id))bad("Select a team and employee");
+ if(!management(u)){const owned=await query("SELECT 1 FROM teams WHERE id=$1 AND lead_id=$2",[b.team_id,u.id]);if(!owned.length)deny("Only authorized team lead can update members")}
+ const rows=await query("INSERT INTO team_members(team_id,user_id,membership_role,active) VALUES($1,$2,$3,true) ON CONFLICT(team_id,user_id) DO UPDATE SET active=true,membership_role=EXCLUDED.membership_role RETURNING *",[b.team_id,b.user_id,b.membership_role==="lead"?"lead":"member"]);
+ await audit(u.id,"team",b.team_id,"member_added");return NextResponse.json({item:rows[0]},{status:201});
+ }
+ if(action==="projectMember"){
+ if(!isUuid(b.project_id)||!isUuid(b.user_id))bad("Select project and user");
+ const project=await query("SELECT owner_id FROM projects WHERE id=$1",[b.project_id]);
+ if(!project.length)bad("Project not found");if(!management(u)&&project[0].owner_id!==u.id)deny();
+ const rows=await query("INSERT INTO project_members(project_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *",[b.project_id,b.user_id]);
+ await audit(u.id,"project",b.project_id,"member_added");return NextResponse.json({item:rows[0]||{ok:true}},{status:201});
+ }
+ if(action==="user"){if(!management(u))deny();if(!required(b.name,2,160)||!required(b.email,6,254))bad("Name and email required");const email=String(b.email).toLowerCase();const domain=process.env.ALLOWED_DOMAIN;if(domain&&!email.endsWith("@"+domain.toLowerCase()))bad("Email domain not permitted");if(!valid(b.role,["admin","manager","team_lead","member","viewer"]))bad("Invalid role");const rows=await query("INSERT INTO users(name,email,role,active) VALUES($1,$2,$3,true) ON CONFLICT(email) DO NOTHING RETURNING id,name,email,role",[b.name.trim(),email,b.role]);if(!rows[0])bad("User already exists");await audit(u.id,"user",rows[0].id,"created");return NextResponse.json({item:rows[0]},{status:201})}
+ bad("Unknown action");
+ }catch(e){return err(e)}}
+export async function PATCH(req:NextRequest){try{
+ const u=await actor(),b=await req.json().catch(()=>bad("Invalid JSON"));
+ if(b.action==="task"){if(!isUuid(b.id))bad();const t=await taskOrDeny(u,b.id);if(t.assignee_id!==u.id&&t.owner_id!==u.id&&!management(u)&&t.reviewer_id!==u.id)deny();
+ const updates:string[]=[],params:unknown[]=[];const add=(name:string,value:unknown)=>{params.push(value);updates.push(name+"=$"+params.length)};
+ if(b.status!==undefined){if(!valid(b.status,statuses))bad("Invalid status");if(t.status==="completed"&&b.status!=="in_process"&&!management(u))deny("Reopening requires authorization");
+ if(b.status==="completed"){if(t.approval_mode!=="self"&&t.reviewer_id!==u.id&&!management(u))deny("Reviewer approval required");const unfinished=await query("SELECT 1 FROM tasks WHERE parent_id=$1 AND deleted_at IS NULL AND status NOT IN('completed','dead') LIMIT 1",[t.id]);if(unfinished.length)bad("Subtasks remain unfinished");add("completed_at",new Date().toISOString());add("progress",100)}
+ if(b.status==="for_review"&&t.approval_mode==="self")bad("This task allows self-completion");
+ if(["blocked","on_hold","dead"].includes(b.status)&&!required(b.reason,2,1000))bad("Reason is mandatory");
+ if(b.status==="blocked")add("blocked_reason",b.reason);if(b.status==="on_hold")add("hold_reason",b.reason);if(b.status==="dead")add("dead_reason",b.reason);
+ add("status",b.status)}
+ if(b.progress!==undefined){const n=Number(b.progress);if(!Number.isInteger(n)||n<0||n>100)bad("Progress must be 0–100");add("progress",n)}
+ if(b.due_at!==undefined){if(!lead(u))deny("Deadline extension requires manager");add("due_at",b.due_at||null)}
+ if(!updates.length)bad("Nothing to update");params.push(t.id);const rows=await query("UPDATE tasks SET "+updates.join(",")+",updated_at=now() WHERE id=$"+params.length+" RETURNING *",params);await audit(u.id,"task",t.id,"updated");return NextResponse.json({item:rows[0]})}
+ if(b.action==="checklist"){if(!isUuid(b.id))bad("Invalid checklist");const items=await query("SELECT c.id,c.task_id,t.owner_id,t.assignee_id,t.visibility FROM task_checklist c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.deleted_at IS NULL",[b.id]);const item=items[0];if(!item)bad("Checklist item not found");await taskOrDeny(u,item.task_id);if(item.assignee_id!==u.id&&item.owner_id!==u.id&&!management(u))deny();const rows=await query("UPDATE task_checklist SET done=$1,completed_by=CASE WHEN $1 THEN $2::uuid ELSE NULL END WHERE id=$3 RETURNING *",[!!b.done,u.id,b.id]);await audit(u.id,"task",item.task_id,"checklist_updated");return NextResponse.json({item:rows[0]})}
+ if(b.action==="feedback"){if(!lead(u)||!isUuid(b.id)||!valid(b.status,["submitted","triage","validated","handed_over","fix_delivered","retesting","closed","reopened","rejected"]))deny();const rows=await query("UPDATE feedback SET status=$1,validated_by=$2,updated_at=now() WHERE id=$3 RETURNING *",[b.status,u.id,b.id]);if(!rows.length)bad("Unknown feedback");await audit(u.id,"feedback",b.id,"status_updated");return NextResponse.json({item:rows[0]})}
+ bad("Unknown action");
+ }catch(e){return err(e)}}
